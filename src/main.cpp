@@ -8,7 +8,7 @@ int main(int argc, char* argv[]) {
     (void)argc;
     (void)argv;
 
-    // Vulkan-Hpp reports failures by throwing and there is nothing to recover to, so die right here
+    // Hpp throws on failure and there is nothing to recover to
     try {
         Application app;
         app.run();

@@ -41,7 +41,7 @@ vk::raii::SurfaceKHR Window::createSurface(const vk::raii::Instance& instance) c
         fatal(std::format("SDL_Vulkan_CreateSurface failed: {}", SDL_GetError()));
     }
 
-    // SDL made the handle, so hand it to a raii object that will clean it up
+    // SDL made it, raii cleans it up
     return vk::raii::SurfaceKHR(instance, surface);
 }
 

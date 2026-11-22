@@ -17,7 +17,7 @@ public:
 
     SDL_Window* handle() const { return m_window; }
 
-    // The three places Vulkan and SDL have to meet
+    // the three places Vulkan and SDL have to meet
     std::vector<const char*> vulkanExtensions() const;
     vk::raii::SurfaceKHR createSurface(const vk::raii::Instance& instance) const;
     vk::Extent2D pixelSize() const;

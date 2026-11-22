@@ -55,7 +55,12 @@ add_executable(
 	src/vk_swapchain.cpp
 	src/vk_renderer.cpp
 	src/vk_renderer.h
+	src/vk_pipeline.h
+	src/vk_pipeline.cpp
+	src/vk_shader.h
 	src/vma_impl.cpp
+	src/assets.h
+	src/assets.cpp
 	src/fatal.h
 	src/log.h
 )
@@ -78,3 +83,36 @@ if (MSVC)
 else ()
     target_compile_options(lightweaver PRIVATE -Wall -Wextra)
 endif ()
+
+
+# SHADERS
+# Only standalone stages are listed. A shared .glsl is pulled in by #include and tracked through
+# the depfile below, so compiling it on its own would just fail
+file(GLOB shader_sources CONFIGURE_DEPENDS
+	${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.vert
+	${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.frag
+	${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.comp
+)
+set(shader_spv "")
+
+foreach (shader ${shader_sources})
+	get_filename_component(shader_name ${shader} NAME)
+	set(spv ${CMAKE_CURRENT_BINARY_DIR}/shaders/${shader_name}.spv)
+
+	add_custom_command(
+		OUTPUT ${spv}
+		COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/shaders
+		# -MD writes the list of files the shader #includes, and DEPFILE feeds it to ninja, so
+		# editing a shared .glsl rebuilds everything that includes it
+		COMMAND Vulkan::glslc -MD -MF ${spv}.d ${shader} -o ${spv}
+		DEPFILE ${spv}.d
+		DEPENDS ${shader}
+		COMMENT "glslc ${shader_name}"
+		VERBATIM
+	)
+
+	list(APPEND shader_spv ${spv})
+endforeach ()
+
+add_custom_target(shaders DEPENDS ${shader_spv})
+add_dependencies(lightweaver shaders)

@@ -34,7 +34,7 @@ private:
         const vk::DebugUtilsMessengerCallbackDataEXT* pCallbackData,
         void* pUserData);
 
-    // Declaration order is destruction order reversed, so these read top down as creation order
+    // creation order, so they tear down in reverse
     vk::raii::Context m_loader;
     vk::raii::Instance m_instance = nullptr;
     vk::raii::DebugUtilsMessengerEXT m_messenger = nullptr;

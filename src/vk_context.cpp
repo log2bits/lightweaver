@@ -27,14 +27,13 @@ VulkanContext::VulkanContext(const Window& window) {
 }
 
 VulkanContext::~VulkanContext() {
-    // VMA is a C library, so this handle needs to be cleaned manually. Everything else is raii
+    // VMA is C, so this one is not self cleaning
     if (m_allocator) {
         vmaDestroyAllocator(m_allocator);
     }
 }
 
 void VulkanContext::createInstance(const Window& window) {
-    // Describe application
     const auto appInfo = vk::ApplicationInfo()
         .setPApplicationName("Lightweaver")
         .setApplicationVersion(kEngineVersion)
@@ -42,7 +41,6 @@ void VulkanContext::createInstance(const Window& window) {
         .setEngineVersion(kEngineVersion)
         .setApiVersion(kVulkanVersion);
 
-    // Build extension list
     std::vector<const char*> extensions = window.vulkanExtensions();
     extensions.push_back(vk::EXTDebugUtilsExtensionName);
 
@@ -58,13 +56,12 @@ void VulkanContext::createInstance(const Window& window) {
         logInfo(std::format("  {}", extension));
     }
 
-    // Build layer list
     std::vector<const char*> requestedLayers = {kValidationLayer};
-    const std::vector<vk::LayerProperties> layers = m_loader.enumerateInstanceLayerProperties();
+    const std::vector<vk::LayerProperties> availableLayers = m_loader.enumerateInstanceLayerProperties();
 
-    logInfo(std::format("found {} instance layers:", layers.size()));
+    logInfo(std::format("found {} instance layers:", availableLayers.size()));
     bool validationFound = false;
-    for (const vk::LayerProperties& layerProperties : layers) {
+    for (const vk::LayerProperties& layerProperties : availableLayers) {
         logInfo(std::format("  {}", layerProperties.layerName.data()));
         if (std::strcmp(layerProperties.layerName, kValidationLayer) == 0) {
             validationFound = true;
@@ -76,7 +73,6 @@ void VulkanContext::createInstance(const Window& window) {
         requestedLayers.clear();
     }
 
-    // Describe the debugger
     using Severity = vk::DebugUtilsMessageSeverityFlagBitsEXT;
     using MsgType = vk::DebugUtilsMessageTypeFlagBitsEXT;
 
@@ -95,7 +91,6 @@ void VulkanContext::createInstance(const Window& window) {
 
     m_instance = vk::raii::Instance(m_loader, instanceInfo);
 
-    // Create the persistent messenger
     m_messenger = vk::raii::DebugUtilsMessengerEXT(m_instance, debugInfo);
 }
 
@@ -118,7 +113,6 @@ void VulkanContext::pickPhysicalDevice() {
             continue;
         }
 
-        // Prefer discrete GPU
         if (properties.deviceType == vk::PhysicalDeviceType::eDiscreteGpu) {
             chosen = i;
             chosenFamily = graphicsFamily;
@@ -126,7 +120,6 @@ void VulkanContext::pickPhysicalDevice() {
             continue;
         }
 
-        // Prepare to fallback to integrated GPU
         logInfo("    suitable (non-discrete) keeping as fallback");
         if (fallback == physicalDevices.size()) {
             fallback = i;
@@ -134,13 +127,11 @@ void VulkanContext::pickPhysicalDevice() {
         }
     }
 
-    // Fallback to integrated GPU
     if (chosen == physicalDevices.size()) {
         chosen = fallback;
         chosenFamily = fallbackFamily;
     }
 
-    // No GPU found
     if (chosen == physicalDevices.size()) {
         fatal("no suitable physical device found");
     }
@@ -148,20 +139,20 @@ void VulkanContext::pickPhysicalDevice() {
     m_physicalDevice = physicalDevices[chosen];
     m_graphicsQueueFamily = chosenFamily;
 
-    const vk::PhysicalDeviceProperties selected = m_physicalDevice.getProperties();
-    logInfo(std::format("using GPU: {} (queue family {})", selected.deviceName.data(), m_graphicsQueueFamily));
+    const vk::PhysicalDeviceProperties chosenProperties = m_physicalDevice.getProperties();
+    logInfo(std::format("using GPU: {} (queue family {})", chosenProperties.deviceName.data(), m_graphicsQueueFamily));
 }
 
 bool VulkanContext::isDeviceSuitable(const vk::raii::PhysicalDevice& physicalDevice, uint32_t& outGraphicsFamily) const {
     const vk::PhysicalDeviceProperties properties = physicalDevice.getProperties();
 
-    // 1. API version
+    // 1. api version
     if (properties.apiVersion < kVulkanVersion) {
         logInfo("    rejected: Vulkan version too old");
         return false;
     }
 
-    // 2. A queue family supporting both graphics and presentation
+    // 2. a queue family that does both graphics and present
     const std::vector<vk::QueueFamilyProperties> queueFamilies = physicalDevice.getQueueFamilyProperties();
 
     uint32_t graphicsFamily = UINT32_MAX;
@@ -177,11 +168,11 @@ bool VulkanContext::isDeviceSuitable(const vk::raii::PhysicalDevice& physicalDev
         return false;
     }
 
-    // 3. Swapchain extension
-    const std::vector<vk::ExtensionProperties> extensions = physicalDevice.enumerateDeviceExtensionProperties();
+    // 3. the swapchain extension
+    const std::vector<vk::ExtensionProperties> availableExtensions = physicalDevice.enumerateDeviceExtensionProperties();
 
     bool hasSwapchain = false;
-    for (const vk::ExtensionProperties& extension : extensions) {
+    for (const vk::ExtensionProperties& extension : availableExtensions) {
         if (std::strcmp(extension.extensionName, vk::KHRSwapchainExtensionName) == 0) {
             hasSwapchain = true;
             break;
@@ -192,7 +183,7 @@ bool VulkanContext::isDeviceSuitable(const vk::raii::PhysicalDevice& physicalDev
         return false;
     }
 
-    // 4. Required Vulkan 1.2 / 1.3 features. StructureChain wires up the pNext links for us
+    // 4. the 1.2 and 1.3 features we need
     const auto chain = physicalDevice.getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceVulkan12Features, vk::PhysicalDeviceVulkan13Features>();
     const vk::PhysicalDeviceVulkan12Features& features12 = chain.get<vk::PhysicalDeviceVulkan12Features>();
     const vk::PhysicalDeviceVulkan13Features& features13 = chain.get<vk::PhysicalDeviceVulkan13Features>();
@@ -211,14 +202,13 @@ bool VulkanContext::isDeviceSuitable(const vk::raii::PhysicalDevice& physicalDev
 }
 
 void VulkanContext::createDevice() {
-    // One graphics queue. setQueuePriorities fills in queueCount from the size
+    // setQueuePriorities fills in queueCount too
     const float queuePriority = 1.0f;
 
     const auto queueInfo = vk::DeviceQueueCreateInfo()
         .setQueueFamilyIndex(m_graphicsQueueFamily)
         .setQueuePriorities(queuePriority);
 
-    // Device extensions
     std::vector<const char*> deviceExtensions = {vk::KHRSwapchainExtensionName};
 
 #ifdef __APPLE__
@@ -232,7 +222,6 @@ void VulkanContext::createDevice() {
     }
 #endif
 
-    // DEVICE (the features to enable hang off the pNext chain)
     const auto deviceInfo = vk::DeviceCreateInfo()
         .setQueueCreateInfos(queueInfo)
         .setPEnabledExtensionNames(deviceExtensions);
@@ -245,7 +234,7 @@ void VulkanContext::createDevice() {
         .setSynchronization2(vk::True)
         .setDynamicRendering(vk::True);
 
-    // StructureChain copies these and wires their pNext pointers together
+    // copies these and wires up the pNext chain
     vk::StructureChain deviceChain{deviceInfo, features12, features13};
 
     m_device = vk::raii::Device(m_physicalDevice, deviceChain.get<vk::DeviceCreateInfo>());
@@ -256,13 +245,13 @@ void VulkanContext::createDevice() {
 }
 
 void VulkanContext::createAllocator() {
-    // Hand VMA the two lookup functions and it loads the rest of what it needs itself
+    // give VMA these two and it loads the rest itself
     const VmaVulkanFunctions functions{
         .vkGetInstanceProcAddr = m_instance.getDispatcher()->vkGetInstanceProcAddr,
         .vkGetDeviceProcAddr = m_device.getDispatcher()->vkGetDeviceProcAddr,
     };
 
-    // VMA is a C struct with no setters, so this one stays a designated initializer
+    // C struct, no setters, hence the designated initializers
     const VmaAllocatorCreateInfo info{
         .flags = VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT,
         .physicalDevice = *m_physicalDevice,

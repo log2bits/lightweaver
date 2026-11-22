@@ -8,7 +8,7 @@ void Application::run() {
     SDL_Event event;
 
     while (m_running) {
-        // A minimized window has no pixels, so block on an event instead of spinning
+        // minimized means no pixels, so block instead of spinning
         if (m_minimized && SDL_WaitEvent(&event)) {
             handleEvent(event);
         }

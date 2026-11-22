@@ -1,4 +1,4 @@
-// Do not delete. The one TU that defines VMA_IMPLEMENTATION, which emits VMA code.
+// do not delete, this is the one TU that emits VMA
 #define VMA_IMPLEMENTATION
 #define VMA_STATIC_VULKAN_FUNCTIONS 0
 #define VMA_DYNAMIC_VULKAN_FUNCTIONS 1

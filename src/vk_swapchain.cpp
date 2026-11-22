@@ -10,37 +10,31 @@ VulkanSwapchain::VulkanSwapchain(const Window& window, const VulkanContext& cont
 }
 
 void VulkanSwapchain::create() {
-    // Query surface capabilities
     const vk::SurfaceCapabilitiesKHR capabilities = m_context.physicalDevice().getSurfaceCapabilitiesKHR(*m_context.surface());
 
-    // Choose image count
     uint32_t imageCount = std::max(3u, capabilities.minImageCount);
     if (capabilities.maxImageCount > 0) {
         imageCount = std::min(imageCount, capabilities.maxImageCount);
     }
 
-    // Query available formats
-    const std::vector<vk::SurfaceFormatKHR> formats = m_context.physicalDevice().getSurfaceFormatsKHR(*m_context.surface());
+    const std::vector<vk::SurfaceFormatKHR> availableFormats = m_context.physicalDevice().getSurfaceFormatsKHR(*m_context.surface());
 
-    // Check format is supported
     bool formatSupported = false;
-    for (const vk::SurfaceFormatKHR& surfaceFormat : formats) {
+    for (const vk::SurfaceFormatKHR& surfaceFormat : availableFormats) {
         if (surfaceFormat.format == m_format && surfaceFormat.colorSpace == vk::ColorSpaceKHR::eSrgbNonlinear) {
             formatSupported = true;
             break;
         }
     }
 
-    // Log alternative formats upon failure
     if (!formatSupported) {
-        std::string error = "VK_FORMAT_B8G8R8A8_SRGB / SRGB_NONLINEAR not supported. Available:\n";
-        for (const vk::SurfaceFormatKHR& surfaceFormat : formats) {
-            error += std::format("  {} / {}\n", vk::to_string(surfaceFormat.format), vk::to_string(surfaceFormat.colorSpace));
+        std::string message = "VK_FORMAT_B8G8R8A8_SRGB / SRGB_NONLINEAR not supported. Available:\n";
+        for (const vk::SurfaceFormatKHR& surfaceFormat : availableFormats) {
+            message += std::format("  {} / {}\n", vk::to_string(surfaceFormat.format), vk::to_string(surfaceFormat.colorSpace));
         }
-        fatal(error);
+        fatal(message);
     }
 
-    // Determine extent (window size/resolution)
     vk::Extent2D extent = capabilities.currentExtent;
     if (extent.width == UINT32_MAX) {
         extent = m_window.pixelSize();
@@ -48,14 +42,13 @@ void VulkanSwapchain::create() {
         extent.height = std::clamp(extent.height, capabilities.minImageExtent.height, capabilities.maxImageExtent.height);
     }
 
-    // having no swapchain is fine, the render loop just has to skip frames if it is null
+    // no swapchain is fine, the render loop just skips frames until there is one
     if (extent.width == 0 || extent.height == 0) {
         logInfo("window has zero size, skipping swapchain creation");
         return;
     }
     logInfo(std::format("swapchain: {} x {}, {} images", extent.width, extent.height, imageCount));
 
-    // SWAPCHAIN
     const auto swapchainInfo = vk::SwapchainCreateInfoKHR()
         .setSurface(*m_context.surface())
         .setMinImageCount(imageCount)
@@ -72,11 +65,10 @@ void VulkanSwapchain::create() {
 
     m_swapchain = vk::raii::SwapchainKHR(m_context.device(), swapchainInfo);
 
-    // Retrieve swapchain images
     m_images = m_swapchain.getImages();
     m_extent = extent;
 
-    // SWAPCHAIN IMAGE VIEWS (the mip and layer bases default to zero)
+    // mip and layer bases default to zero, so only the counts need setting
     const auto colorRange = vk::ImageSubresourceRange()
         .setAspectMask(vk::ImageAspectFlagBits::eColor)
         .setLevelCount(1)
@@ -93,7 +85,6 @@ void VulkanSwapchain::create() {
         m_imageViews.emplace_back(m_context.device(), viewInfo);
     }
 
-    // DEPTH IMAGE
     const auto depthImageInfo = vk::ImageCreateInfo()
         .setImageType(vk::ImageType::e2D)
         .setFormat(m_depthFormat)
@@ -110,8 +101,7 @@ void VulkanSwapchain::create() {
         .usage = VMA_MEMORY_USAGE_AUTO,
     };
 
-    // VMA is a C library, so the C++ struct goes over the wall as its C counterpart
-    const VkImageCreateInfo& cDepthImageInfo = depthImageInfo;
+    const VkImageCreateInfo& cDepthImageInfo = depthImageInfo; // VMA is C, so hand it the C version
     VkImage depthImage = VK_NULL_HANDLE;
 
     const VkResult depthResult = vmaCreateImage(m_context.allocator(), &cDepthImageInfo, &depthAllocInfo, &depthImage, &m_depthAllocation, nullptr);
@@ -121,7 +111,6 @@ void VulkanSwapchain::create() {
 
     m_depthImage = depthImage;
 
-    // DEPTH IMAGE VIEW
     const auto depthRange = vk::ImageSubresourceRange()
         .setAspectMask(vk::ImageAspectFlagBits::eDepth)
         .setLevelCount(1)
@@ -143,20 +132,15 @@ void VulkanSwapchain::recreate() {
 }
 
 void VulkanSwapchain::destroy() noexcept {
-    // DEPTH IMAGE VIEW (explicit, because the image below is not raii and would otherwise go first)
-    m_depthView = nullptr;
+    m_depthView = nullptr; // explicit, the depth image below is not raii
 
-    // DEPTH IMAGE
     if (m_depthImage) {
         vmaDestroyImage(m_context.allocator(), m_depthImage, m_depthAllocation);
         m_depthImage = nullptr;
         m_depthAllocation = nullptr;
     }
 
-    // SWAPCHAIN IMAGE VIEWS
     m_imageViews.clear();
-
-    // SWAPCHAIN
     m_swapchain = nullptr;
     m_images.clear();
     m_extent = vk::Extent2D{};

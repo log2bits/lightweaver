@@ -1,4 +1,5 @@
 #pragma once
+#include "vk_pipeline.h"
 #include "vk_swapchain.h"
 #include <vector>
 class VulkanRenderer {
@@ -20,12 +21,15 @@ private:
     void createPresentSemaphores();
     void recreateSwapchain();
 
+    // drawFrame handles the syncing around the frame, this handles what gets drawn in it
+    void recordCommands(const vk::raii::CommandBuffer& cmd, uint32_t imageIndex) const;
+
     const VulkanContext& m_context;
     VulkanSwapchain& m_swapchain;
+    GraphicsPipeline m_trianglePipeline;
 
-    // The buffers are declared after the pool so they are destroyed before it
     vk::raii::CommandPool m_commandPool = nullptr;
-    std::vector<vk::raii::CommandBuffer> m_commandBuffers;
+    std::vector<vk::raii::CommandBuffer> m_commandBuffers; // after the pool, so they die first
     std::vector<vk::raii::Semaphore> m_imageAvailable;
     std::vector<vk::raii::Fence> m_inFlight;
     std::vector<vk::raii::Semaphore> m_renderFinished;

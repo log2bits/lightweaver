@@ -1,13 +1,14 @@
 #include "vk_renderer.h"
 #include "fatal.h"
 
-VulkanRenderer::VulkanRenderer(const VulkanContext& context, VulkanSwapchain& swapchain) : m_context(context), m_swapchain(swapchain) {
+VulkanRenderer::VulkanRenderer(const VulkanContext& context, VulkanSwapchain& swapchain)
+    : m_context(context), m_swapchain(swapchain),
+      m_trianglePipeline(context.device(), "triangle.vert.spv", "triangle.frag.spv", swapchain.format()) {
     create();
 }
 
 VulkanRenderer::~VulkanRenderer() {
-    // Gotta wait until nothing is in use, then raii handles the rest. waitIdle throws on device
-    // loss, and a throw out of a destructor terminates, so swallow it. We are shutting down anyway
+    // throwing out of a destructor terminates, and there is nothing to recover to anyway
     try {
         m_context.device().waitIdle();
     } catch (...) {
@@ -15,26 +16,23 @@ VulkanRenderer::~VulkanRenderer() {
 }
 
 void VulkanRenderer::create() {
-    // COMMAND POOL
     const auto poolInfo = vk::CommandPoolCreateInfo()
         .setFlags(vk::CommandPoolCreateFlagBits::eResetCommandBuffer)
         .setQueueFamilyIndex(m_context.graphicsFamily());
 
     m_commandPool = vk::raii::CommandPool(m_context.device(), poolInfo);
 
-    // COMMAND BUFFERS (1 per frame)
-    const auto bufferInfo = vk::CommandBufferAllocateInfo()
+    const auto commandBufferInfo = vk::CommandBufferAllocateInfo()
         .setCommandPool(*m_commandPool)
         .setLevel(vk::CommandBufferLevel::ePrimary)
         .setCommandBufferCount(kFramesInFlight);
 
-    m_commandBuffers = m_context.device().allocateCommandBuffers(bufferInfo);
+    m_commandBuffers = m_context.device().allocateCommandBuffers(commandBufferInfo);
 
-    // SEMAPHORES AND FENCES (1 of each per frame slot)
     const auto semaphoreInfo = vk::SemaphoreCreateInfo();
 
-    // start signaled, otherwise we deadlock
-    const auto fenceInfo = vk::FenceCreateInfo().setFlags(vk::FenceCreateFlagBits::eSignaled);
+    const auto fenceInfo = vk::FenceCreateInfo()
+        .setFlags(vk::FenceCreateFlagBits::eSignaled); // starts signaled or frame zero hangs
 
     m_imageAvailable.reserve(kFramesInFlight);
     m_inFlight.reserve(kFramesInFlight);
@@ -48,7 +46,7 @@ void VulkanRenderer::create() {
 }
 
 void VulkanRenderer::createPresentSemaphores() {
-    // PRESENT SEMAPHORES (1 per swapchain image, not per frame slot)
+    // one per swapchain image, not per frame slot, since present waits per image
     const auto semaphoreInfo = vk::SemaphoreCreateInfo();
 
     m_renderFinished.clear();
@@ -60,84 +58,61 @@ void VulkanRenderer::createPresentSemaphores() {
 }
 
 void VulkanRenderer::recreateSwapchain() {
-    // recreate() waits for the device to go idle, so the old semaphores are free to drop
-    m_swapchain.recreate();
+    m_swapchain.recreate(); // waits for idle, so the old semaphores are safe to drop
     createPresentSemaphores();
     m_frameIndex = 0;
 }
 
-void VulkanRenderer::drawFrame() {
-    // A zero sized window leaves us with no swapchain, so keep trying until it comes back
-    if (!m_swapchain.valid()) {
-        recreateSwapchain();
-        return;
-    }
+void VulkanRenderer::recordCommands(const vk::raii::CommandBuffer& cmd, uint32_t imageIndex) const {
+    const vk::Extent2D extent = m_swapchain.extent();
+    const vk::Image swapchainImage = m_swapchain.images()[imageIndex];
 
-    const vk::raii::Device& device = m_context.device();
-    const vk::raii::Fence& inFlight = m_inFlight[m_frameIndex];
-
-    // The whole colour image, which is all either barrier below touches
-    const auto wholeColor = vk::ImageSubresourceRange()
+    const auto wholeImage = vk::ImageSubresourceRange()
         .setAspectMask(vk::ImageAspectFlagBits::eColor)
         .setLevelCount(1)
         .setLayerCount(1);
 
-    // WAIT FOR THIS FRAME SLOT TO FINISH ITS LAST FRAME
-    if (device.waitForFences(*inFlight, vk::True, UINT64_MAX) != vk::Result::eSuccess) {
-        fatal("timed out waiting on an in-flight fence");
-    }
-
-    // ACQUIRE AN IMAGE (the index comes back now, the semaphore is signaled later)
-    const auto [acquireResult, imageIndex] = m_swapchain.swapchain().acquireNextImage(UINT64_MAX, *m_imageAvailable[m_frameIndex]);
-
-    if (acquireResult == vk::Result::eErrorOutOfDateKHR) {
-        recreateSwapchain();
-        return;
-    }
-
-    // Reset after the acquire, so bailing out above cannot leave an unsignaled fence
-    device.resetFences(*inFlight);
-
-    const vk::raii::CommandBuffer& cmd = m_commandBuffers[m_frameIndex];
     cmd.reset();
     cmd.begin(vk::CommandBufferBeginInfo().setFlags(vk::CommandBufferUsageFlagBits::eOneTimeSubmit));
 
-    // UNDEFINED -> COLOR ATTACHMENT (undefined as the old layout throws the old pixels away)
-    // The src stage has to match the stage imageAvailable is waited at, or the transition
-    // is not ordered against the acquire and can clobber an image still being read
     const auto toColorAttachment = vk::ImageMemoryBarrier2()
+        // src stage has to match where imageAvailable is waited or this races the acquire
         .setSrcStageMask(vk::PipelineStageFlagBits2::eColorAttachmentOutput)
         .setDstStageMask(vk::PipelineStageFlagBits2::eColorAttachmentOutput)
         .setDstAccessMask(vk::AccessFlagBits2::eColorAttachmentWrite)
-        .setOldLayout(vk::ImageLayout::eUndefined)
+        .setOldLayout(vk::ImageLayout::eUndefined) // throws the old pixels away
         .setNewLayout(vk::ImageLayout::eColorAttachmentOptimal)
         .setSrcQueueFamilyIndex(vk::QueueFamilyIgnored)
         .setDstQueueFamilyIndex(vk::QueueFamilyIgnored)
-        .setImage(m_swapchain.images()[imageIndex])
-        .setSubresourceRange(wholeColor);
+        .setImage(swapchainImage)
+        .setSubresourceRange(wholeImage);
 
     cmd.pipelineBarrier2(vk::DependencyInfo().setImageMemoryBarriers(toColorAttachment));
 
-    // CLEAR THE SCREEN (the clear is the load op, not a command)
     const auto colorAttachment = vk::RenderingAttachmentInfo()
         .setImageView(*m_swapchain.views()[imageIndex])
         .setImageLayout(vk::ImageLayout::eColorAttachmentOptimal)
-        .setLoadOp(vk::AttachmentLoadOp::eClear)
+        .setLoadOp(vk::AttachmentLoadOp::eClear) // the clear is the load op, not a command
         .setStoreOp(vk::AttachmentStoreOp::eStore)
         .setClearValue(vk::ClearColorValue{0.02f, 0.02f, 0.05f, 1.0f});
 
-    const auto renderInfo = vk::RenderingInfo()
-        .setRenderArea({{0, 0}, m_swapchain.extent()})
+    const auto renderingInfo = vk::RenderingInfo()
+        .setRenderArea({{0, 0}, extent})
         .setLayerCount(1)
         .setColorAttachments(colorAttachment);
 
-    cmd.beginRendering(renderInfo);
+    cmd.beginRendering(renderingInfo);
 
-    // Nothing drawn yet, the triangle goes here
+    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *m_trianglePipeline.pipeline());
+
+    // dynamic state, so these go in every frame
+    cmd.setViewport(0, vk::Viewport(0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f, 1.0f));
+    cmd.setScissor(0, vk::Rect2D({0, 0}, extent));
+
+    cmd.draw(3, 1, 0, 0); // 3 vertices feeds gl_VertexIndex 0 to 2
 
     cmd.endRendering();
 
-    // COLOR ATTACHMENT -> PRESENT SRC
     const auto toPresentSrc = vk::ImageMemoryBarrier2()
         .setSrcStageMask(vk::PipelineStageFlagBits2::eColorAttachmentOutput)
         .setSrcAccessMask(vk::AccessFlagBits2::eColorAttachmentWrite)
@@ -146,32 +121,60 @@ void VulkanRenderer::drawFrame() {
         .setNewLayout(vk::ImageLayout::ePresentSrcKHR)
         .setSrcQueueFamilyIndex(vk::QueueFamilyIgnored)
         .setDstQueueFamilyIndex(vk::QueueFamilyIgnored)
-        .setImage(m_swapchain.images()[imageIndex])
-        .setSubresourceRange(wholeColor);
+        .setImage(swapchainImage)
+        .setSubresourceRange(wholeImage);
 
     cmd.pipelineBarrier2(vk::DependencyInfo().setImageMemoryBarriers(toPresentSrc));
 
     cmd.end();
+}
 
-    // SUBMIT. Waiting at colour output, not top of pipe, lets vertex work start early
-    const auto waitInfo = vk::SemaphoreSubmitInfo()
+void VulkanRenderer::drawFrame() {
+    // minimized leaves us with no swapchain, so keep retrying
+    if (!m_swapchain.valid()) {
+        recreateSwapchain();
+        return;
+    }
+
+    const vk::raii::Device& device = m_context.device();
+    const vk::raii::Fence& inFlight = m_inFlight[m_frameIndex];
+
+    if (device.waitForFences(*inFlight, vk::True, UINT64_MAX) != vk::Result::eSuccess) {
+        fatal("timed out waiting on an in-flight fence");
+    }
+
+    // the index comes back now, the semaphore signals later
+    const auto [acquireResult, imageIndex] = m_swapchain.swapchain().acquireNextImage(UINT64_MAX, *m_imageAvailable[m_frameIndex]);
+
+    if (acquireResult == vk::Result::eErrorOutOfDateKHR) {
+        recreateSwapchain();
+        return;
+    }
+
+    device.resetFences(*inFlight); // after the acquire, so an early return cannot strand it
+
+    const vk::raii::CommandBuffer& cmd = m_commandBuffers[m_frameIndex];
+    recordCommands(cmd, imageIndex);
+
+    const auto waitForImage = vk::SemaphoreSubmitInfo()
         .setSemaphore(*m_imageAvailable[m_frameIndex])
+        // colour output rather than top of pipe, so vertex work can start early
         .setStageMask(vk::PipelineStageFlagBits2::eColorAttachmentOutput);
 
-    const auto signalInfo = vk::SemaphoreSubmitInfo()
+    const auto signalRenderDone = vk::SemaphoreSubmitInfo()
         .setSemaphore(*m_renderFinished[imageIndex])
         .setStageMask(vk::PipelineStageFlagBits2::eAllCommands);
 
-    const auto cmdInfo = vk::CommandBufferSubmitInfo().setCommandBuffer(*cmd);
+    const auto commandBufferInfo = vk::CommandBufferSubmitInfo()
+        .setCommandBuffer(*cmd);
 
     const auto submitInfo = vk::SubmitInfo2()
-        .setWaitSemaphoreInfos(waitInfo)
-        .setCommandBufferInfos(cmdInfo)
-        .setSignalSemaphoreInfos(signalInfo);
+        .setWaitSemaphoreInfos(waitForImage)
+        .setCommandBufferInfos(commandBufferInfo)
+        .setSignalSemaphoreInfos(signalRenderDone);
 
     m_context.graphicsQueue().submit2(submitInfo, *inFlight);
 
-    // PRESENT
     const vk::Semaphore renderFinished = *m_renderFinished[imageIndex];
     const vk::SwapchainKHR swapchain = *m_swapchain.swapchain();
 
@@ -180,7 +183,7 @@ void VulkanRenderer::drawFrame() {
         .setSwapchains(swapchain)
         .setImageIndices(imageIndex);
 
-    // Suboptimal is a success code, so testing for an error here would miss it
+    // suboptimal is a success code, so checking for errors alone would miss it
     const vk::Result presentResult = m_context.graphicsQueue().presentKHR(presentInfo);
     if (presentResult == vk::Result::eErrorOutOfDateKHR || presentResult == vk::Result::eSuboptimalKHR) {
         recreateSwapchain();
