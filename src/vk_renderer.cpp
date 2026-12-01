@@ -1,9 +1,12 @@
 #include "vk_renderer.h"
+#include "vk_renderer.h"
+
+#include "camera.h"
 #include "fatal.h"
 
 VulkanRenderer::VulkanRenderer(const VulkanContext& context, VulkanSwapchain& swapchain)
     : m_context(context), m_swapchain(swapchain),
-      m_trianglePipeline(context.device(), "triangle.vert.spv", "triangle.frag.spv", swapchain.format()) {
+      m_trianglePipeline(context.device(), "triangle.vert.spv", "triangle.frag.spv", swapchain.format(), sizeof(TrianglePush)) {
     create();
 }
 
@@ -63,7 +66,7 @@ void VulkanRenderer::recreateSwapchain() {
     m_frameIndex = 0;
 }
 
-void VulkanRenderer::recordCommands(const vk::raii::CommandBuffer& cmd, uint32_t imageIndex) const {
+void VulkanRenderer::recordCommands(const vk::raii::CommandBuffer& cmd, uint32_t imageIndex, const Camera& camera) const {
     const vk::Extent2D extent = m_swapchain.extent();
     const vk::Image swapchainImage = m_swapchain.images()[imageIndex];
 
@@ -94,7 +97,7 @@ void VulkanRenderer::recordCommands(const vk::raii::CommandBuffer& cmd, uint32_t
         .setImageLayout(vk::ImageLayout::eColorAttachmentOptimal)
         .setLoadOp(vk::AttachmentLoadOp::eClear) // the clear is the load op, not a command
         .setStoreOp(vk::AttachmentStoreOp::eStore)
-        .setClearValue(vk::ClearColorValue{0.02f, 0.02f, 0.05f, 1.0f});
+        .setClearValue(vk::ClearColorValue{0.0f, 0.0f, 0.0f, 1.0f});
 
     const auto renderingInfo = vk::RenderingInfo()
         .setRenderArea({{0, 0}, extent})
@@ -104,6 +107,11 @@ void VulkanRenderer::recordCommands(const vk::raii::CommandBuffer& cmd, uint32_t
     cmd.beginRendering(renderingInfo);
 
     cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *m_trianglePipeline.pipeline());
+
+    const float aspect = static_cast<float>(extent.width) / static_cast<float>(extent.height);
+    const TrianglePush push{camera.viewProjection(aspect)};
+
+    cmd.pushConstants<TrianglePush>(*m_trianglePipeline.layout(), vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, 0, push);
 
     // dynamic state, so these go in every frame
     cmd.setViewport(0, vk::Viewport(0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f, 1.0f));
@@ -129,7 +137,7 @@ void VulkanRenderer::recordCommands(const vk::raii::CommandBuffer& cmd, uint32_t
     cmd.end();
 }
 
-void VulkanRenderer::drawFrame() {
+void VulkanRenderer::drawFrame(const Camera& camera) {
     // minimized leaves us with no swapchain, so keep retrying
     if (!m_swapchain.valid()) {
         recreateSwapchain();
@@ -154,7 +162,7 @@ void VulkanRenderer::drawFrame() {
     device.resetFences(*inFlight); // after the acquire, so an early return cannot strand it
 
     const vk::raii::CommandBuffer& cmd = m_commandBuffers[m_frameIndex];
-    recordCommands(cmd, imageIndex);
+    recordCommands(cmd, imageIndex, camera);
 
     const auto waitForImage = vk::SemaphoreSubmitInfo()
         .setSemaphore(*m_imageAvailable[m_frameIndex])

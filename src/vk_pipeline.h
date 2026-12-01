@@ -5,7 +5,7 @@
 
 class GraphicsPipeline {
 public:
-    GraphicsPipeline(const vk::raii::Device& device, std::string_view vertexShader, std::string_view fragmentShader, vk::Format colorFormat);
+    GraphicsPipeline(const vk::raii::Device& device, std::string_view vertexShader, std::string_view fragmentShader, vk::Format colorFormat, uint32_t pushConstantSize);
 
     GraphicsPipeline(const GraphicsPipeline&) = delete;
     GraphicsPipeline& operator=(const GraphicsPipeline&) = delete;

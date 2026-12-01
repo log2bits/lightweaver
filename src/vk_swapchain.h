@@ -3,6 +3,7 @@
 #include <vector>
 #include "vk_context.h"
 #include "window.h"
+#include "vk_image.h"
 
 class VulkanSwapchain {
 public:
@@ -19,9 +20,6 @@ public:
     vk::Extent2D extent() const { return m_extent; }
     const std::vector<vk::Image>& images() const { return m_images; }
     const std::vector<vk::raii::ImageView>& views() const { return m_imageViews; }
-    vk::Image depthImage() const { return m_depthImage; }
-    const vk::raii::ImageView& depthView() const { return m_depthView; }
-    vk::Format depthFormat() const { return m_depthFormat; }
     bool valid() const { return static_cast<bool>(*m_swapchain); }
     void recreate();
 
@@ -38,8 +36,5 @@ private:
     std::vector<vk::Image> m_images;
     std::vector<vk::raii::ImageView> m_imageViews;
 
-    vk::Image m_depthImage = nullptr;
-    vk::raii::ImageView m_depthView = nullptr;
-    VmaAllocation m_depthAllocation = nullptr;
-    vk::Format m_depthFormat = vk::Format::eD32Sfloat;
+    AllocatedImage m_depth;
 };

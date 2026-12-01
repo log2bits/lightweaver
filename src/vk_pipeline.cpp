@@ -1,7 +1,7 @@
 #include "vk_pipeline.h"
 #include "vk_shader.h"
 
-GraphicsPipeline::GraphicsPipeline(const vk::raii::Device& device, std::string_view vertexShader, std::string_view fragmentShader, vk::Format colorFormat) {
+GraphicsPipeline::GraphicsPipeline(const vk::raii::Device& device, std::string_view vertexShader, std::string_view fragmentShader, vk::Format colorFormat, uint32_t pushConstantSize) {
     // only needed while the pipeline is being built
     const vk::raii::ShaderModule vertexModule = loadShader(device, vertexShader);
     const vk::raii::ShaderModule fragmentModule = loadShader(device, fragmentShader);
@@ -51,7 +51,12 @@ GraphicsPipeline::GraphicsPipeline(const vk::raii::Device& device, std::string_v
     const auto dynamicViewportAndScissor = vk::PipelineDynamicStateCreateInfo()
         .setDynamicStates(dynamicStates);
 
-    m_layout = vk::raii::PipelineLayout(device, vk::PipelineLayoutCreateInfo()); // empty, but required
+    const auto pushRange = vk::PushConstantRange()
+        .setStageFlags(vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment)
+        .setSize(pushConstantSize);
+
+    m_layout = vk::raii::PipelineLayout(device, vk::PipelineLayoutCreateInfo()
+        .setPushConstantRanges(pushRange));
 
     // no render pass under dynamic rendering, so the formats go in the pNext chain
     const auto attachmentFormats = vk::PipelineRenderingCreateInfo()

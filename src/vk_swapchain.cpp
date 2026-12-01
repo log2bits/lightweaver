@@ -5,6 +5,27 @@
 #include "fatal.h"
 #include "log.h"
 
+namespace {
+
+// preference order. fifo is last because it is the only mode the spec guarantees
+vk::PresentModeKHR choosePresentMode(const std::vector<vk::PresentModeKHR>& available) {
+    constexpr vk::PresentModeKHR preferred[] = {
+        vk::PresentModeKHR::eImmediate,
+        vk::PresentModeKHR::eMailbox,
+        vk::PresentModeKHR::eFifo,
+    };
+
+    for (const vk::PresentModeKHR mode : preferred) {
+        if (std::find(available.begin(), available.end(), mode) != available.end()) {
+            return mode;
+        }
+    }
+
+    return vk::PresentModeKHR::eFifo;
+}
+
+} // namespace
+
 VulkanSwapchain::VulkanSwapchain(const Window& window, const VulkanContext& context) : m_window(window), m_context(context) {
     create();
 }
@@ -35,38 +56,41 @@ void VulkanSwapchain::create() {
         fatal(message);
     }
 
-    vk::Extent2D extent = capabilities.currentExtent;
-    if (extent.width == UINT32_MAX) {
-        extent = m_window.pixelSize();
-        extent.width = std::clamp(extent.width, capabilities.minImageExtent.width, capabilities.maxImageExtent.width);
-        extent.height = std::clamp(extent.height, capabilities.minImageExtent.height, capabilities.maxImageExtent.height);
+    vk::Extent2D newExtent = capabilities.currentExtent;
+    if (newExtent.width == UINT32_MAX) { // pick a size
+        newExtent = m_window.pixelSize();
+        newExtent.width = std::clamp(newExtent.width, capabilities.minImageExtent.width, capabilities.maxImageExtent.width);
+        newExtent.height = std::clamp(newExtent.height, capabilities.minImageExtent.height, capabilities.maxImageExtent.height);
     }
 
     // no swapchain is fine, the render loop just skips frames until there is one
-    if (extent.width == 0 || extent.height == 0) {
+    if (newExtent.width == 0 || newExtent.height == 0) {
         logInfo("window has zero size, skipping swapchain creation");
         return;
     }
-    logInfo(std::format("swapchain: {} x {}, {} images", extent.width, extent.height, imageCount));
+    m_extent = newExtent;
+
+    const std::vector<vk::PresentModeKHR> availableModes = m_context.physicalDevice().getSurfacePresentModesKHR(*m_context.surface());
+    const vk::PresentModeKHR presentMode = choosePresentMode(availableModes);
+
+    logInfo(std::format("swapchain: {} x {}, {} images, {}", m_extent.width, m_extent.height, imageCount, vk::to_string(presentMode)));
 
     const auto swapchainInfo = vk::SwapchainCreateInfoKHR()
         .setSurface(*m_context.surface())
         .setMinImageCount(imageCount)
         .setImageFormat(m_format)
         .setImageColorSpace(vk::ColorSpaceKHR::eSrgbNonlinear)
-        .setImageExtent(extent)
+        .setImageExtent(m_extent)
         .setImageArrayLayers(1)
         .setImageUsage(vk::ImageUsageFlagBits::eColorAttachment)
         .setImageSharingMode(vk::SharingMode::eExclusive)
         .setPreTransform(capabilities.currentTransform)
         .setCompositeAlpha(vk::CompositeAlphaFlagBitsKHR::eOpaque)
-        .setPresentMode(vk::PresentModeKHR::eFifo)
+        .setPresentMode(presentMode)
         .setClipped(vk::True);
 
     m_swapchain = vk::raii::SwapchainKHR(m_context.device(), swapchainInfo);
-
     m_images = m_swapchain.getImages();
-    m_extent = extent;
 
     // mip and layer bases default to zero, so only the counts need setting
     const auto colorRange = vk::ImageSubresourceRange()
@@ -85,44 +109,7 @@ void VulkanSwapchain::create() {
         m_imageViews.emplace_back(m_context.device(), viewInfo);
     }
 
-    const auto depthImageInfo = vk::ImageCreateInfo()
-        .setImageType(vk::ImageType::e2D)
-        .setFormat(m_depthFormat)
-        .setExtent({extent.width, extent.height, 1})
-        .setMipLevels(1)
-        .setArrayLayers(1)
-        .setSamples(vk::SampleCountFlagBits::e1)
-        .setTiling(vk::ImageTiling::eOptimal)
-        .setUsage(vk::ImageUsageFlagBits::eDepthStencilAttachment)
-        .setInitialLayout(vk::ImageLayout::eUndefined);
-
-    const VmaAllocationCreateInfo depthAllocInfo{
-        .flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT,
-        .usage = VMA_MEMORY_USAGE_AUTO,
-    };
-
-    const VkImageCreateInfo& cDepthImageInfo = depthImageInfo; // VMA is C, so hand it the C version
-    VkImage depthImage = VK_NULL_HANDLE;
-
-    const VkResult depthResult = vmaCreateImage(m_context.allocator(), &cDepthImageInfo, &depthAllocInfo, &depthImage, &m_depthAllocation, nullptr);
-    if (depthResult != VK_SUCCESS) {
-        fatal(std::format("vmaCreateImage failed: {}", vk::to_string(static_cast<vk::Result>(depthResult))));
-    }
-
-    m_depthImage = depthImage;
-
-    const auto depthRange = vk::ImageSubresourceRange()
-        .setAspectMask(vk::ImageAspectFlagBits::eDepth)
-        .setLevelCount(1)
-        .setLayerCount(1);
-
-    const auto depthViewInfo = vk::ImageViewCreateInfo()
-        .setImage(m_depthImage)
-        .setViewType(vk::ImageViewType::e2D)
-        .setFormat(m_depthFormat)
-        .setSubresourceRange(depthRange);
-
-    m_depthView = vk::raii::ImageView(m_context.device(), depthViewInfo);
+    m_depth = AllocatedImage(m_context, newExtent, vk::Format::eD32Sfloat, vk::ImageUsageFlagBits::eDepthStencilAttachment);
 }
 
 void VulkanSwapchain::recreate() {
@@ -132,14 +119,7 @@ void VulkanSwapchain::recreate() {
 }
 
 void VulkanSwapchain::destroy() noexcept {
-    m_depthView = nullptr; // explicit, the depth image below is not raii
-
-    if (m_depthImage) {
-        vmaDestroyImage(m_context.allocator(), m_depthImage, m_depthAllocation);
-        m_depthImage = nullptr;
-        m_depthAllocation = nullptr;
-    }
-
+    m_depth = {};
     m_imageViews.clear();
     m_swapchain = nullptr;
     m_images.clear();

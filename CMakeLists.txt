@@ -63,6 +63,10 @@ add_executable(
 	src/assets.cpp
 	src/fatal.h
 	src/log.h
+	src/vk_image.cpp
+	src/vk_image.h
+	src/camera.cpp
+	src/camera.h
 )
 
 target_link_libraries(lightweaver PRIVATE SDL3::SDL3-static glm::glm Vulkan::Headers GPUOpen::VulkanMemoryAllocator)
@@ -72,6 +76,9 @@ target_compile_definitions(lightweaver PRIVATE
     VK_NO_PROTOTYPES
     # Resizing the window is normal, so do not let it throw out of acquire/present
     VULKAN_HPP_HANDLE_ERROR_OUT_OF_DATE_AS_SUCCESS
+	# glm defaults to opengl's -1..1 depth, vulkan wants 0..1
+	GLM_FORCE_DEPTH_ZERO_TO_ONE
+	GLM_FORCE_RADIANS
 )
 
 # VMA is third party, so stop /W4 from shouting about its internals
